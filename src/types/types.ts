@@ -120,6 +120,7 @@ export type OptimisticAction =
   | { type: "add-client"; client: Client }
   | { type: "edit-client"; client: Client }
   | { type: "delete-client"; clientId: string; defaultClients?: Client[] }
+  | { type: "move-client"; clientId: string; direction: "up" | "down" }
   | { type: "update-assignee"; addressId: string; userIds: string[] | null }
   | {
       type: "update-schedule";
@@ -173,6 +174,13 @@ export interface ClientCardProps {
   clientIdPromise: Promise<string>;
   searchPromise: Promise<string>;
   isLastClient: boolean;
+  reorder?: ClientReorderControls;
+}
+
+/** Up/down controls for the roster order (#111); absent when filtering. */
+export interface ClientReorderControls {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
 }
 
 export interface ClientCardHeaderProps {
@@ -182,6 +190,7 @@ export interface ClientCardHeaderProps {
   clientIdPromise: Promise<string>;
   searchPromise: Promise<string>;
   isLastClient: boolean;
+  reorder?: ClientReorderControls;
 }
 
 export interface ClientCardContactProps {

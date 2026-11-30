@@ -1,5 +1,6 @@
 import { errAsync, ok, type Result } from "neverthrow";
 import { cacheTag } from "next/cache";
+import type { ClientKeyUpdate, ClientOrderEntry } from "@/lib/client-order";
 import type {
   AddressRow,
   AssignmentRow,
@@ -1063,8 +1064,15 @@ export async function getClientsForInfoDb(
       SELECT count(*) as count FROM filtered_clients
     ),
     paginated_clients AS (
-      SELECT * FROM filtered_clients
-      ORDER BY name ASC
+      SELECT fc.*, (
+        -- Roster order follows the route (#111): the client's first stop.
+        SELECT MIN(ro.sort_order)
+        FROM addresses oa
+        JOIN route_orders ro ON ro.address_id = oa.id
+        WHERE oa.client_id = fc.id AND oa.status != 'deleted'
+      ) AS order_key
+      FROM filtered_clients fc
+      ORDER BY order_key ASC NULLS LAST, fc.name ASC, fc.id ASC
       LIMIT ${limit} OFFSET ${offset}
     )
     SELECT 
@@ -1190,10 +1198,82 @@ export async function getClientsForInfoDb(
         '[]'::jsonb
       ) as addresses
     FROM paginated_clients pc
-    ORDER BY pc.name ASC;
+    ORDER BY pc.order_key ASC NULLS LAST, pc.name ASC, pc.id ASC;
   `) as unknown as DbClientResult[];
 
   return result;
+}
+
+/**
+ * Every client of the org in roster order, with its route key (#111).
+ * Not cached: it is read right before a reorder is written.
+ */
+export async function getClientOrderDb(
+  orgId: string,
+): Promise<ClientOrderEntry[]> {
+  const rows = (await sql`
+    SELECT
+      c.id AS client_id,
+      MIN(ro.sort_order)::float AS order_key,
+      COUNT(a.id) > 0 AS has_addresses
+    FROM clients c
+    LEFT JOIN addresses a ON a.client_id = c.id AND a.status != 'deleted'
+    LEFT JOIN route_orders ro ON ro.address_id = a.id
+    WHERE c.org_id = ${orgId}
+    GROUP BY c.id, c.name
+    ORDER BY order_key ASC NULLS LAST, c.name ASC, c.id ASC
+  `) as unknown as {
+    client_id: string;
+    order_key: number | null;
+    has_addresses: boolean;
+  }[];
+  return rows.map((r) => ({
+    clientId: r.client_id,
+    key: r.order_key === null ? null : Number(r.order_key),
+    hasAddresses: r.has_addresses,
+  }));
+}
+
+/**
+ * Gives each client its new key by shifting all of its addresses' route
+ * positions together, so the order of its own addresses is kept. Addresses
+ * with no route position yet get the new key. One statement, so a move is
+ * applied whole or not at all.
+ */
+export async function setClientOrderKeysDb(
+  orgId: string,
+  updates: ClientKeyUpdate[],
+): Promise<void> {
+  if (updates.length === 0) return;
+  const clientIds = updates.map((u) => u.clientId);
+  const newKeys = updates.map((u) => u.newKey);
+  await sql`
+    WITH moves AS (
+      SELECT * FROM unnest(${clientIds}::uuid[], ${newKeys}::float8[])
+        AS m(client_id, new_key)
+    ),
+    current_keys AS (
+      SELECT a.client_id, MIN(ro.sort_order) AS old_key
+      FROM addresses a
+      JOIN route_orders ro ON ro.address_id = a.id
+      WHERE a.status != 'deleted'
+        AND a.client_id IN (SELECT client_id FROM moves)
+      GROUP BY a.client_id
+    )
+    INSERT INTO route_orders (address_id, org_id, sort_order)
+    SELECT
+      a.id,
+      ${orgId},
+      COALESCE(ro.sort_order - ck.old_key + m.new_key, m.new_key)
+    FROM moves m
+    JOIN clients c ON c.id = m.client_id AND c.org_id = ${orgId}
+    JOIN addresses a ON a.client_id = c.id AND a.status != 'deleted'
+    LEFT JOIN current_keys ck ON ck.client_id = m.client_id
+    LEFT JOIN route_orders ro ON ro.address_id = a.id
+    ON CONFLICT (address_id) DO UPDATE
+      SET sort_order = EXCLUDED.sort_order, updated_at = CURRENT_TIMESTAMP
+      WHERE route_orders.org_id = EXCLUDED.org_id
+  `;
 }
 
 export async function getExpiredCompletionPhotosDb(): Promise<

@@ -1,9 +1,9 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Trash } from "lucide-react";
+import { ChevronDown, ChevronUp, Trash } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { startTransition, use, useState } from "react";
+import { startTransition, use, useState, useTransition } from "react";
 import { EditClientModal } from "@/components/clients/edit-client-modal";
 import { Button } from "@/components/ui/button";
 import { CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,7 +16,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { useDeleteClient } from "@/mutations/clients";
+import type { MoveDirection } from "@/lib/client-order";
+import { useDeleteClient, useMoveClient } from "@/mutations/clients";
 import type { Client, ClientCardHeaderProps } from "@/types/types";
 
 export function ClientCardHeader({
@@ -25,11 +26,14 @@ export function ClientCardHeader({
   setOptimistic,
   clientIdPromise,
   isLastClient,
+  reorder,
 }: ClientCardHeaderProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const { mutate: deleteClient } = useDeleteClient();
+  const { mutateAsync: moveClient } = useMoveClient();
+  const [isMoving, startMoveTransition] = useTransition();
 
   const currentClientId = use(clientIdPromise);
   const queryClient = useQueryClient();
@@ -42,6 +46,15 @@ export function ClientCardHeader({
     startTransition(() => {
       setOptimistic({ type: "select-client", client });
       router.push(`?${params.toString()}`);
+    });
+  };
+
+  const handleMove = (direction: MoveDirection) => {
+    startMoveTransition(async () => {
+      setOptimistic({ type: "move-client", clientId: client.id, direction });
+      // Keep the transition open until the server has re-rendered the list,
+      // so the optimistic order doesn't flicker back. Errors are toasted.
+      await moveClient({ clientId: client.id, direction }).catch(() => {});
     });
   };
 
@@ -63,6 +76,32 @@ export function ClientCardHeader({
           )}
         </div>
         <div className="flex items-center gap-2">
+          {reorder && (
+            <div className="flex items-center">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                disabled={!reorder.canMoveUp || isMoving}
+                onClick={() => handleMove("up")}
+                title="Move up"
+              >
+                <ChevronUp className="h-4 w-4" />
+                <span className="sr-only">Move {client.name} up</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                disabled={!reorder.canMoveDown || isMoving}
+                onClick={() => handleMove("down")}
+                title="Move down"
+              >
+                <ChevronDown className="h-4 w-4" />
+                <span className="sr-only">Move {client.name} down</span>
+              </Button>
+            </div>
+          )}
           <EditClientModal
             client={client}
             members={members}

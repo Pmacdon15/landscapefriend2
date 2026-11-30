@@ -39,6 +39,18 @@ export const clientInfoReducer = (
         ),
       };
 
+    case "move-client": {
+      const index = state.clients.findIndex((c) => c.id === action.clientId);
+      const target = action.direction === "up" ? index - 1 : index + 1;
+      // A move across a page boundary is shown when the server responds.
+      if (index === -1 || target < 0 || target >= state.clients.length) {
+        return state;
+      }
+      const clients = [...state.clients];
+      [clients[index], clients[target]] = [clients[target], clients[index]];
+      return { ...state, clients };
+    }
+
     case "delete-client": {
       const remainingClients = state.clients.filter(
         (c) => c.id !== action.clientId,

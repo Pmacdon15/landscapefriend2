@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { errAsync, type Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import { checkOrgMemberLimit } from "@/db/queries/clerk";
+import { type MoveDirection, planClientMove } from "@/lib/client-order";
 import { clientLimitFor } from "@/lib/plan-limits";
 import type { Address, Client, ClientRow } from "@/types/types";
 import {
@@ -14,11 +15,13 @@ import {
   checkClientLimit,
   deleteAddressDb,
   deleteClientDb,
+  getClientOrderDb,
   getClientsForCutListDb,
   getClientsForInfoDb,
   insertAddressDb,
   insertClientDb,
   searchClientsDb,
+  setClientOrderKeysDb,
   updateAddressDb,
   updateClientDb,
 } from "../db/queries/clients";
@@ -324,4 +327,48 @@ export async function searchClientsDal(query: string): Promise<Client[]> {
   const results = await searchClientsDb(orgId, query, matchedAssigneeIds);
 
   return results as Client[];
+}
+
+/**
+ * Moves a client one place up or down the roster (#111). The roster follows
+ * the route, so this also moves the client's addresses in the route.
+ */
+export async function moveClientDal(
+  clientId: string,
+  direction: MoveDirection,
+): Promise<Result<{ orgId: string; moved: boolean }, { reason: string }>> {
+  const { orgId, orgRole } = await auth.protect();
+
+  if (!orgId || orgRole !== "org:admin")
+    return errAsync({ reason: "Unauthorized" });
+
+  const parsedClientId = z.uuid().safeParse(clientId);
+  if (!parsedClientId.success) return errAsync({ reason: "Invalid client ID" });
+
+  const parsedDirection = z.enum(["up", "down"]).safeParse(direction);
+  if (!parsedDirection.success)
+    return errAsync({ reason: "Invalid direction" });
+
+  return ResultAsync.fromPromise(
+    (async () => {
+      const entries = await getClientOrderDb(orgId);
+      const updates = planClientMove(
+        entries,
+        parsedClientId.data,
+        parsedDirection.data,
+      );
+      if (updates === null) throw new Error("not-orderable");
+      await setClientOrderKeysDb(orgId, updates);
+      return { orgId, moved: updates.length > 0 };
+    })(),
+    (error) => {
+      if (error instanceof Error && error.message === "not-orderable") {
+        return {
+          reason: "Add an address to this client before reordering it.",
+        };
+      }
+      console.error("Failed to move client:", error);
+      return { reason: "Failed to move client" };
+    },
+  );
 }

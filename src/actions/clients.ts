@@ -4,9 +4,11 @@ import { updateTag } from "next/cache";
 import {
   createClientDal,
   deleteClientDal,
+  moveClientDal,
   updateClientDal,
 } from "@/dal/clients";
 import { updateAddressAssigneeDal } from "@/dal/service";
+import type { MoveDirection } from "@/lib/client-order";
 import { deleteBlobsQuietly } from "@/lib/utils/blob-cleanup";
 import type { CreateClientInput } from "@/zod/schemas";
 
@@ -107,5 +109,24 @@ export async function deleteClientAction(clientId: string) {
       };
     },
     (err) => ({ success: false, error: err.reason }),
+  );
+}
+
+export async function moveClientAction(
+  clientId: string,
+  direction: MoveDirection,
+) {
+  const result = await moveClientDal(clientId, direction);
+
+  return result.match(
+    ({ orgId, moved }) => {
+      if (moved) {
+        updateTag(`clients-info-${orgId}`);
+        updateTag(`route-order-${orgId}`);
+        updateTag(`clients-cutlist-${orgId}`);
+      }
+      return { success: true, moved, error: null };
+    },
+    (err) => ({ success: false, moved: false, error: err.reason }),
   );
 }

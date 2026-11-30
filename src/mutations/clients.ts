@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   createClientAction,
   deleteClientAction,
+  moveClientAction,
   updateAddressAssigneeAction,
   updateClientAction,
 } from "@/actions/clients";
@@ -12,6 +13,7 @@ import {
   saveSiteMapAction,
   updateSiteMapAction,
 } from "@/actions/sitemaps";
+import type { MoveDirection } from "@/lib/client-order";
 import type { CreateClientInput } from "@/zod/schemas";
 
 export function useCreateClient() {
@@ -115,6 +117,28 @@ export function useDeleteClient() {
       queryClient.invalidateQueries({ queryKey: ["client-search"] });
       queryClient.invalidateQueries({ queryKey: ["client-search-history"] });
       toast.success("Client deleted");
+    },
+    onError: (error: Error) => {
+      toast.error(error.message);
+    },
+  });
+}
+
+export function useMoveClient() {
+  return useMutation({
+    mutationFn: async ({
+      clientId,
+      direction,
+    }: {
+      clientId: string;
+      direction: MoveDirection;
+    }) => {
+      const { success, error } = await moveClientAction(clientId, direction);
+
+      if (!success) {
+        throw new Error(error ?? "Failed to move client");
+      }
+      return { success: true };
     },
     onError: (error: Error) => {
       toast.error(error.message);
