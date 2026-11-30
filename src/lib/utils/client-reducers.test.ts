@@ -43,6 +43,46 @@ describe("clientInfoReducer", () => {
     expect(next.clients[0]).toBe(a);
   });
 
+  describe("move-client", () => {
+    const a = makeClient({ name: "Alice" });
+    const b = makeClient({ name: "Bob" });
+    const c = makeClient({ name: "Cara" });
+    const names = (s: ClientOptimisticState) => s.clients.map((x) => x.name);
+
+    it("swaps the client with its neighbour", () => {
+      const state = stateWith(a, b, c);
+      expect(
+        names(
+          clientInfoReducer(state, {
+            type: "move-client",
+            clientId: c.id,
+            direction: "up",
+          }),
+        ),
+      ).toEqual(["Alice", "Cara", "Bob"]);
+      expect(
+        names(
+          clientInfoReducer(state, {
+            type: "move-client",
+            clientId: a.id,
+            direction: "down",
+          }),
+        ),
+      ).toEqual(["Bob", "Alice", "Cara"]);
+    });
+
+    it("leaves the page as is when the neighbour is on another page", () => {
+      const state = stateWith(a, b);
+      expect(
+        clientInfoReducer(state, {
+          type: "move-client",
+          clientId: a.id,
+          direction: "up",
+        }),
+      ).toBe(state);
+    });
+  });
+
   describe("delete-client", () => {
     it("removes the client and keeps the search value", () => {
       const a = makeClient();

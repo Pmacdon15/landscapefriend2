@@ -47,6 +47,10 @@ export default function ClientInfoListPage(
             clientIdPromise={props.searchParams.then(
               (p) => parseParams(p.clientId) ?? "",
             )}
+            pagePromise={props.searchParams.then((params) =>
+              Number(parseParams(params.page) ?? 1),
+            )}
+            totalPagesPromise={clientsPromise.then((data) => data.totalPages)}
           />
         </div>
       </Suspense>

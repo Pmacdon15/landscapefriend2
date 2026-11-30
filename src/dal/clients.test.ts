@@ -7,11 +7,13 @@ import {
   checkClientLimit,
   deleteAddressDb,
   deleteClientDb,
+  getClientOrderDb,
   getClientsForCutListDb,
   getClientsForInfoDb,
   insertAddressDb,
   insertClientDb,
   searchClientsDb,
+  setClientOrderKeysDb,
   updateAddressDb,
   updateClientDb,
 } from "@/db/queries/clients";
@@ -22,6 +24,7 @@ import {
   deleteClientDal,
   getClientsForCutListDal,
   getClientsForInfoDal,
+  moveClientDal,
   searchClientsDal,
   updateClientDal,
 } from "./clients";
@@ -33,11 +36,13 @@ vi.mock("@/db/queries/clients", () => ({
   checkClientLimit: vi.fn(),
   deleteAddressDb: vi.fn(),
   deleteClientDb: vi.fn(),
+  getClientOrderDb: vi.fn(),
   getClientsForCutListDb: vi.fn(),
   getClientsForInfoDb: vi.fn(),
   insertAddressDb: vi.fn(),
   insertClientDb: vi.fn(),
   searchClientsDb: vi.fn(),
+  setClientOrderKeysDb: vi.fn(),
   updateAddressDb: vi.fn(),
   updateClientDb: vi.fn(),
 }));
@@ -346,5 +351,53 @@ describe("searchClientsDal", () => {
     vi.mocked(searchClientsDb).mockResolvedValue([{ id: CLIENT }] as never);
     expect(await searchClientsDal("PLOW")).toEqual([{ id: CLIENT }]);
     expect(searchClientsDb).toHaveBeenCalledWith("org_1", "PLOW", ["user_2"]);
+  });
+});
+
+describe("moveClientDal", () => {
+  const OTHER = "00000000-0000-4000-8000-000000000030";
+
+  beforeEach(() => {
+    vi.mocked(getClientOrderDb).mockResolvedValue([
+      { clientId: OTHER, key: 1000, hasAddresses: true },
+      { clientId: CLIENT, key: 2000, hasAddresses: true },
+    ]);
+    vi.mocked(setClientOrderKeysDb).mockResolvedValue(undefined);
+  });
+
+  it("is admin-only", async () => {
+    protect.mockResolvedValue(member());
+    const result = await moveClientDal(CLIENT, "up");
+    expect(result.isErr() && result.error.reason).toBe("Unauthorized");
+    expect(setClientOrderKeysDb).not.toHaveBeenCalled();
+  });
+
+  it("rejects a bad client id or direction", async () => {
+    expect((await moveClientDal("nope", "up")).isErr()).toBe(true);
+    expect((await moveClientDal(CLIENT, "sideways" as "up")).isErr()).toBe(
+      true,
+    );
+    expect(setClientOrderKeysDb).not.toHaveBeenCalled();
+  });
+
+  it("writes the new position for the caller's org", async () => {
+    const result = await moveClientDal(CLIENT, "up");
+    expect(result._unsafeUnwrap()).toEqual({ orgId: "org_1", moved: true });
+    expect(getClientOrderDb).toHaveBeenCalledWith("org_1");
+    expect(setClientOrderKeysDb).toHaveBeenCalledWith("org_1", [
+      { clientId: CLIENT, newKey: 0 },
+    ]);
+  });
+
+  it("reports no move at the end of the list", async () => {
+    const result = await moveClientDal(CLIENT, "down");
+    expect(result._unsafeUnwrap()).toEqual({ orgId: "org_1", moved: false });
+  });
+
+  it("refuses a client that isn't in the org's order", async () => {
+    vi.mocked(getClientOrderDb).mockResolvedValue([]);
+    const result = await moveClientDal(CLIENT, "up");
+    expect(result.isErr()).toBe(true);
+    expect(setClientOrderKeysDb).not.toHaveBeenCalled();
   });
 });

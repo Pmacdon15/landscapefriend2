@@ -17,6 +17,7 @@ export function ClientCard({
   clientIdPromise,
   searchPromise,
   isLastClient,
+  reorder,
 }: ClientCardProps) {
   const [viewingSiteMap, setViewingSiteMap] = useState<SiteMap | null>(null);
   const addresses = client.addresses || [];
@@ -30,6 +31,7 @@ export function ClientCard({
         clientIdPromise={clientIdPromise}
         searchPromise={searchPromise}
         isLastClient={isLastClient}
+        reorder={reorder}
       />
       <CardContent className="pt-4 grid gap-4">
         <ClientCardContact email={client.email} phone={client.phone} />
