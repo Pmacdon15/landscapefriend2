@@ -109,6 +109,7 @@ type Case = {
   dal: any;
   run: () => Promise<{ success: boolean; error: string | null }>;
   tags: string[];
+  value?: unknown;
 };
 
 const cases: Case[] = [
@@ -237,7 +238,8 @@ const cases: Case[] = [
   {
     name: "updateRouteOrderAction",
     dal: serviceDal.updateRouteOrderDal,
-    run: () => updateRouteOrderAction("a1", 2),
+    run: () => updateRouteOrderAction("a1", { afterAddressId: "a2" }),
+    value: { orgId: ORG, moved: true },
     tags: [
       `route-order-${ORG}`,
       `clients-info-${ORG}`,
@@ -280,9 +282,9 @@ const cases: Case[] = [
   },
 ];
 
-describe.each(cases)("$name", ({ dal, run, tags: expected }) => {
+describe.each(cases)("$name", ({ dal, run, tags: expected, value }) => {
   it("clears the org's cache tags on success", async () => {
-    vi.mocked(dal).mockResolvedValue(ok(row));
+    vi.mocked(dal).mockResolvedValue(ok(value ?? row));
     const result = await run();
     expect(result.success).toBe(true);
     expect(result.error).toBeNull();

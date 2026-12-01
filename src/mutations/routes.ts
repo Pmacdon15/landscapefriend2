@@ -1,19 +1,20 @@
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { updateRouteOrderAction } from "@/actions/routes";
+import type { RoutePlacement } from "@/lib/route-order";
 
 export function useUpdateRouteOrder() {
   return useMutation({
     mutationFn: async ({
       addressId,
-      newSortOrder,
+      placement,
     }: {
       addressId: string;
-      newSortOrder: number;
+      placement: RoutePlacement;
     }) => {
       const { success, error } = await updateRouteOrderAction(
         addressId,
-        newSortOrder,
+        placement,
       );
 
       if (!success) {

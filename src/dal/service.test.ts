@@ -8,12 +8,14 @@ import {
   deleteAssignmentDb,
   deleteOneTimeServiceDb,
   deleteScheduleDb,
+  getRouteOrderDb,
   insertCompletedJobDb,
   insertCompletionPhotoDb,
   insertOneTimeServiceDb,
+  normalizeRouteOrderDb,
+  setRouteOrdersDb,
   updateAddressAssigneeDb,
   updateOneTimeServiceDb,
-  updateRouteOrderDb,
   upsertAssignmentDb,
   upsertScheduleDb,
 } from "@/db/queries/clients";
@@ -43,7 +45,9 @@ vi.mock("@/db/queries/clients", () => ({
   insertOneTimeServiceDb: vi.fn(),
   updateOneTimeServiceDb: vi.fn(),
   updateAddressAssigneeDb: vi.fn(),
-  updateRouteOrderDb: vi.fn(),
+  getRouteOrderDb: vi.fn(),
+  normalizeRouteOrderDb: vi.fn(),
+  setRouteOrdersDb: vi.fn(),
   upsertAssignmentDb: vi.fn(),
   upsertScheduleDb: vi.fn(),
 }));
@@ -62,35 +66,71 @@ beforeEach(() => {
 });
 
 describe("updateRouteOrderDal", () => {
+  const OTHER = "00000000-0000-4000-8000-000000000003";
+  const THIRD = "00000000-0000-4000-8000-000000000004";
+
+  beforeEach(() => {
+    vi.mocked(getRouteOrderDb).mockResolvedValue([
+      { addressId: ADDRESS, sortOrder: 1000 },
+      { addressId: OTHER, sortOrder: 2000 },
+      { addressId: THIRD, sortOrder: 3000 },
+    ]);
+  });
+
   it("rejects users without an org", async () => {
     protect.mockResolvedValue(mockAuth({ orgId: null }));
-    const result = await updateRouteOrderDal(ADDRESS, 2);
+    const result = await updateRouteOrderDal(ADDRESS, {
+      afterAddressId: OTHER,
+    });
     expect(result._unsafeUnwrapErr().reason).toBe("Unauthorized");
-    expect(updateRouteOrderDb).not.toHaveBeenCalled();
+    expect(setRouteOrdersDb).not.toHaveBeenCalled();
   });
 
   it("rejects an invalid address id", async () => {
-    const result = await updateRouteOrderDal("nope", 2);
+    const result = await updateRouteOrderDal("nope", { afterAddressId: OTHER });
     expect(result._unsafeUnwrapErr().reason).toBe("Invalid address ID");
+  });
+
+  it("rejects an invalid neighbour id", async () => {
+    const result = await updateRouteOrderDal(ADDRESS, { afterAddressId: "x" });
+    expect(result._unsafeUnwrapErr().reason).toBe("Invalid route position");
   });
 
   it("rejects addresses from another org", async () => {
     vi.mocked(addressBelongsToOrgDb).mockResolvedValue(false);
-    const result = await updateRouteOrderDal(ADDRESS, 2);
+    const result = await updateRouteOrderDal(ADDRESS, {
+      afterAddressId: OTHER,
+    });
     expect(result._unsafeUnwrapErr().reason).toBe("Address not found");
-    expect(updateRouteOrderDb).not.toHaveBeenCalled();
+    expect(setRouteOrdersDb).not.toHaveBeenCalled();
   });
 
-  it("updates the sort order scoped to the org", async () => {
-    vi.mocked(updateRouteOrderDb).mockResolvedValue({ id: ADDRESS } as never);
-    const result = await updateRouteOrderDal(ADDRESS, 2);
-    expect(result.isOk()).toBe(true);
-    expect(updateRouteOrderDb).toHaveBeenCalledWith(ADDRESS, "org_1", 2);
+  it("repairs the route, then places the stop against the whole route", async () => {
+    const result = await updateRouteOrderDal(ADDRESS, {
+      afterAddressId: OTHER,
+    });
+    expect(result._unsafeUnwrap()).toEqual({ orgId: "org_1", moved: true });
+    expect(normalizeRouteOrderDb).toHaveBeenCalledWith("org_1");
+    expect(setRouteOrdersDb).toHaveBeenCalledWith("org_1", [
+      { addressId: ADDRESS, sortOrder: 2500 },
+    ]);
+  });
+
+  it("asks for a refresh when the neighbour is gone", async () => {
+    const result = await updateRouteOrderDal(ADDRESS, {
+      afterAddressId: "00000000-0000-4000-8000-000000000009",
+    });
+    expect(result._unsafeUnwrapErr().reason).toBe(
+      "The route changed. Refresh and try again.",
+    );
+    expect(setRouteOrdersDb).not.toHaveBeenCalled();
   });
 
   it("maps database errors to a friendly reason", async () => {
-    vi.mocked(updateRouteOrderDb).mockRejectedValue(new Error("db"));
-    const result = await updateRouteOrderDal(ADDRESS, 2);
+    vi.mocked(setRouteOrdersDb).mockRejectedValue(new Error("db"));
+    const result = await updateRouteOrderDal(ADDRESS, {
+      afterAddressId: OTHER,
+    });
     expect(result._unsafeUnwrapErr().reason).toBe(
       "Failed to update route order",
     );

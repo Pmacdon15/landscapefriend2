@@ -8,11 +8,12 @@ import {
   deleteAssignmentDb,
   deleteOneTimeServiceDb,
   deleteScheduleDb,
+  getRouteOrderDb,
   insertCompletedJobDb,
   insertOneTimeServiceDb,
+  setRouteOrdersDb,
   updateAddressAssigneeDb,
   updateOneTimeServiceDb,
-  updateRouteOrderDb,
   upsertAssignmentDb,
   upsertScheduleDb,
 } from "@/db/queries/clients";
@@ -47,13 +48,16 @@ vi.mock("@/db/queries/clients", () => ({
   insertOneTimeServiceDb: vi.fn(),
   updateAddressAssigneeDb: vi.fn(),
   updateOneTimeServiceDb: vi.fn(),
-  updateRouteOrderDb: vi.fn(),
+  getRouteOrderDb: vi.fn(),
+  normalizeRouteOrderDb: vi.fn(),
+  setRouteOrdersDb: vi.fn(),
   upsertAssignmentDb: vi.fn(),
   upsertScheduleDb: vi.fn(),
 }));
 
 const ADDRESS = "00000000-0000-4000-8000-000000000001";
 const SERVICE = "00000000-0000-4000-8000-000000000002";
+const OTHER = "00000000-0000-4000-8000-000000000003";
 const protect = vi.mocked(auth.protect);
 const row = { id: "row_1", org_id: "org_1" } as never;
 
@@ -62,6 +66,10 @@ beforeEach(() => {
   vi.mocked(addressBelongsToOrgDb).mockResolvedValue(true);
   vi.mocked(checkOrgMemberLimit).mockResolvedValue(ok(undefined));
   vi.mocked(sql).mockResolvedValue([{ status: "active" }] as never);
+  vi.mocked(getRouteOrderDb).mockResolvedValue([
+    { addressId: ADDRESS, sortOrder: 1000 },
+    { addressId: OTHER, sortOrder: 2000 },
+  ]);
   for (const write of [
     deleteAssignmentDb,
     deleteOneTimeServiceDb,
@@ -70,7 +78,7 @@ beforeEach(() => {
     insertOneTimeServiceDb,
     updateAddressAssigneeDb,
     updateOneTimeServiceDb,
-    updateRouteOrderDb,
+    setRouteOrdersDb,
     upsertAssignmentDb,
     upsertScheduleDb,
   ]) {
@@ -88,8 +96,8 @@ type Write = {
 const writes: Write[] = [
   {
     name: "updateRouteOrderDal",
-    run: () => updateRouteOrderDal(ADDRESS, 2),
-    db: updateRouteOrderDb,
+    run: () => updateRouteOrderDal(ADDRESS, { afterAddressId: OTHER }),
+    db: setRouteOrdersDb,
   },
   {
     name: "upsertScheduleDal",

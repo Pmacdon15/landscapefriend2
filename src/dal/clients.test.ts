@@ -41,6 +41,7 @@ vi.mock("@/db/queries/clients", () => ({
   getClientsForInfoDb: vi.fn(),
   insertAddressDb: vi.fn(),
   insertClientDb: vi.fn(),
+  normalizeRouteOrderDb: vi.fn(),
   searchClientsDb: vi.fn(),
   setClientOrderKeysDb: vi.fn(),
   updateAddressDb: vi.fn(),

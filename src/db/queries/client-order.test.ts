@@ -12,7 +12,12 @@ import {
 import {
   getClientOrderDb,
   getClientsForInfoDb,
+  getRouteOrderDb,
+  insertAddressDb,
+  insertClientDb,
+  normalizeRouteOrderDb,
   setClientOrderKeysDb,
+  setRouteOrdersDb,
 } from "./clients";
 
 vi.mock("@/db/client", () => import("../../../tests/helpers/db"));
@@ -101,5 +106,82 @@ describe("client roster order", () => {
     await setClientOrderKeysDb("org_a", [{ clientId: other.id, newKey: 9 }]);
 
     expect(await sortOrderOf(addr.id)).toBe(1000);
+  });
+});
+
+describe("route order repair", () => {
+  it("renumbers a route with tied or missing positions, keeping its order", async () => {
+    const pat = await seedClient("org_a", "Pat client");
+    const dan = await seedClient("org_a", "Dan client");
+    const zed = await seedClient("org_a", "Zed");
+    const p1 = await seedAddress(pat.id);
+    const d1 = await seedAddress(dan.id);
+    const z1 = await seedAddress(zed.id); // no position
+    await route(p1.id, 771.1181640625);
+    await route(d1.id, 771.1181640625); // tie
+
+    await normalizeRouteOrderDb("org_a");
+
+    expect(await sortOrderOf(d1.id)).toBe(1000); // tie broken by name
+    expect(await sortOrderOf(p1.id)).toBe(2000);
+    expect(await sortOrderOf(z1.id)).toBe(3000);
+    expect((await getRouteOrderDb("org_a")).map((e) => e.addressId)).toEqual([
+      d1.id,
+      p1.id,
+      z1.id,
+    ]);
+  });
+
+  it("leaves a healthy route alone", async () => {
+    const amy = await seedClient("org_a", "Amy");
+    const a1 = await seedAddress(amy.id);
+    const a2 = await seedAddress(amy.id);
+    await route(a1.id, 10);
+    await route(a2.id, 1234.5);
+
+    await normalizeRouteOrderDb("org_a");
+
+    expect(await sortOrderOf(a1.id)).toBe(10);
+    expect(await sortOrderOf(a2.id)).toBe(1234.5);
+  });
+
+  it("never touches another org", async () => {
+    const other = await seedClient("org_b", "Other");
+    const o1 = await seedAddress(other.id);
+    const o2 = await seedAddress(other.id);
+    await route(o1.id, 5, "org_b");
+    await route(o2.id, 5, "org_b");
+
+    await normalizeRouteOrderDb("org_a");
+    await setRouteOrdersDb("org_a", [{ addressId: o1.id, sortOrder: 99 }]);
+
+    expect(await sortOrderOf(o1.id)).toBe(5);
+    expect(await sortOrderOf(o2.id)).toBe(5);
+  });
+});
+
+describe("new addresses", () => {
+  it("go to the end of the route when added to a client", async () => {
+    const amy = await seedClient("org_a", "Amy");
+    const a1 = await seedAddress(amy.id);
+    await route(a1.id, 4000);
+
+    const added = await insertAddressDb(amy.id, "1 New St", "Town");
+
+    expect(await sortOrderOf(added.id)).toBe(5000);
+  });
+
+  it("go to the end of the route when a client is created", async () => {
+    const amy = await seedClient("org_a", "Amy");
+    const a1 = await seedAddress(amy.id);
+    await route(a1.id, 4000);
+
+    const created = await insertClientDb("org_a", "Bob", null, null, [
+      { street: "1 A St", city: "Town", status: "active" },
+      { street: "2 B St", city: "Town", status: "active" },
+    ]);
+
+    expect(await sortOrderOf(created.addresses[0].id)).toBe(5000);
+    expect(await sortOrderOf(created.addresses[1].id)).toBe(6000);
   });
 });
