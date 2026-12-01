@@ -20,6 +20,7 @@ import {
   getClientsForInfoDb,
   insertAddressDb,
   insertClientDb,
+  normalizeRouteOrderDb,
   searchClientsDb,
   setClientOrderKeysDb,
   updateAddressDb,
@@ -351,6 +352,9 @@ export async function moveClientDal(
 
   return ResultAsync.fromPromise(
     (async () => {
+      // Repair tied or missing route positions first, so the move is made
+      // against a clean order.
+      await normalizeRouteOrderDb(orgId);
       const entries = await getClientOrderDb(orgId);
       const updates = planClientMove(
         entries,

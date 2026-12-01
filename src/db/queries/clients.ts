@@ -1,6 +1,7 @@
 import { errAsync, ok, type Result } from "neverthrow";
 import { cacheTag } from "next/cache";
 import type { ClientKeyUpdate, ClientOrderEntry } from "@/lib/client-order";
+import type { RouteOrderEntry, RouteOrderUpdate } from "@/lib/route-order";
 import type {
   AddressRow,
   AssignmentRow,
@@ -93,6 +94,17 @@ export async function insertClientDb(
           assigned_member_ids TEXT[]
         )
       RETURNING *
+    ),
+    -- New addresses go to the end of the org's route, in the order given.
+    new_orders AS (
+      INSERT INTO route_orders (address_id, org_id, sort_order)
+      SELECT
+        na.id,
+        ${orgId},
+        COALESCE((SELECT MAX(sort_order) FROM route_orders WHERE org_id = ${orgId}), 0)
+          + 1000 * ROW_NUMBER() OVER (ORDER BY na.created_at, na.id)
+      FROM new_addresses na
+      RETURNING 1
     )
     SELECT
       new_client.*,
@@ -134,10 +146,25 @@ export async function insertAddressDb(
   status: "active" | "disabled" | "deleted" = "active",
   assignedMemberIds?: string[] | null,
 ): Promise<AddressRow> {
+  // A new address goes to the end of the org's route, so it has a position
+  // to be moved from straight away (not only once it gets a schedule).
   const result = await sql`
-    INSERT INTO addresses (client_id, street, city, state, zip, status, assigned_member_ids)
-    VALUES (${clientId}, ${street}, ${city}, ${state || null}, ${zip || null}, ${status}, ${assignedMemberIds || null})
-    RETURNING *
+    WITH new_address AS (
+      INSERT INTO addresses (client_id, street, city, state, zip, status, assigned_member_ids)
+      VALUES (${clientId}, ${street}, ${city}, ${state || null}, ${zip || null}, ${status}, ${assignedMemberIds || null})
+      RETURNING *
+    ),
+    new_order AS (
+      INSERT INTO route_orders (address_id, org_id, sort_order)
+      SELECT
+        na.id,
+        c.org_id,
+        COALESCE((SELECT MAX(sort_order) FROM route_orders WHERE org_id = c.org_id), 0) + 1000
+      FROM new_address na
+      JOIN clients c ON c.id = na.client_id
+      RETURNING 1
+    )
+    SELECT * FROM new_address
   `;
   return result[0] as unknown as AddressRow;
 }
@@ -341,19 +368,82 @@ export async function deleteAssignmentDb(
   `;
 }
 
-export async function updateRouteOrderDb(
-  addressId: string,
-  orgId: string,
-  newSortOrder: number,
-): Promise<RouteOrderRow> {
-  const result = (await sql`
+/**
+ * Renumbers the org's route (1000, 2000, ...) in its current order, but only
+ * when it is broken: an active address with no position, or two addresses
+ * sharing one. Ties are broken the way the lists show them (client name, then
+ * age), so nothing visibly jumps. One statement, so it applies whole or not.
+ */
+export async function normalizeRouteOrderDb(orgId: string): Promise<void> {
+  await sql`
+    WITH ordered AS (
+      SELECT
+        a.id AS address_id,
+        ro.sort_order,
+        ROW_NUMBER() OVER (
+          ORDER BY ro.sort_order ASC NULLS LAST, c.name ASC, a.created_at ASC, a.id ASC
+        ) AS rn
+      FROM addresses a
+      JOIN clients c ON c.id = a.client_id
+      LEFT JOIN route_orders ro ON ro.address_id = a.id
+      WHERE c.org_id = ${orgId} AND a.status != 'deleted'
+    ),
+    broken AS (
+      SELECT (
+        EXISTS (SELECT 1 FROM ordered WHERE sort_order IS NULL)
+        OR EXISTS (
+          SELECT 1 FROM ordered
+          WHERE sort_order IS NOT NULL
+          GROUP BY sort_order HAVING COUNT(*) > 1
+        )
+      ) AS yes
+    )
     INSERT INTO route_orders (address_id, org_id, sort_order)
-    VALUES (${addressId}, ${orgId}, ${newSortOrder})
-    ON CONFLICT (address_id) DO UPDATE SET sort_order = EXCLUDED.sort_order, updated_at = CURRENT_TIMESTAMP
-    WHERE route_orders.org_id = EXCLUDED.org_id
-    RETURNING *
-  `) as unknown as RouteOrderRow[];
-  return result[0];
+    SELECT o.address_id, ${orgId}, o.rn * 1000
+    FROM ordered o, broken b
+    WHERE b.yes
+    ON CONFLICT (address_id) DO UPDATE
+      SET sort_order = EXCLUDED.sort_order, updated_at = CURRENT_TIMESTAMP
+      WHERE route_orders.org_id = EXCLUDED.org_id
+  `;
+}
+
+/** Every active address of the org in route order. Not cached: read right before a move. */
+export async function getRouteOrderDb(
+  orgId: string,
+): Promise<RouteOrderEntry[]> {
+  const rows = (await sql`
+    SELECT a.id AS address_id, ro.sort_order::float AS sort_order
+    FROM addresses a
+    JOIN clients c ON c.id = a.client_id
+    JOIN route_orders ro ON ro.address_id = a.id
+    WHERE c.org_id = ${orgId} AND a.status != 'deleted'
+    ORDER BY ro.sort_order ASC, c.name ASC, a.created_at ASC, a.id ASC
+  `) as unknown as { address_id: string; sort_order: number }[];
+  return rows.map((r) => ({
+    addressId: r.address_id,
+    sortOrder: Number(r.sort_order),
+  }));
+}
+
+/** Writes new route positions, only for addresses of the org. One statement. */
+export async function setRouteOrdersDb(
+  orgId: string,
+  updates: RouteOrderUpdate[],
+): Promise<void> {
+  if (updates.length === 0) return;
+  const ids = updates.map((u) => u.addressId);
+  const orders = updates.map((u) => u.sortOrder);
+  await sql`
+    INSERT INTO route_orders (address_id, org_id, sort_order)
+    SELECT a.id, ${orgId}, u.sort_order
+    FROM unnest(${ids}::uuid[], ${orders}::float8[]) AS u(address_id, sort_order)
+    JOIN addresses a ON a.id = u.address_id
+    JOIN clients c ON c.id = a.client_id AND c.org_id = ${orgId}
+    ON CONFLICT (address_id) DO UPDATE
+      SET sort_order = EXCLUDED.sort_order, updated_at = CURRENT_TIMESTAMP
+      WHERE route_orders.org_id = EXCLUDED.org_id
+  `;
 }
 
 export async function updateAddressAssigneeDb(
@@ -895,7 +985,7 @@ export async function getClientsForCutListDb(
       c.status,
       COALESCE(
         (
-          SELECT jsonb_agg(addr_data ORDER BY addr_data.sort_order ASC)
+          SELECT jsonb_agg(addr_data ORDER BY addr_data.sort_order ASC, addr_data.id ASC)
           FROM (
             SELECT 
               fa.id,
@@ -989,7 +1079,7 @@ export async function getClientsForCutListDb(
       ) as addresses
     FROM clients c
     WHERE c.id IN (SELECT client_id FROM filtered_addresses)
-    ORDER BY (SELECT MIN(sort_order) FROM filtered_addresses WHERE client_id = c.id) ASC;
+    ORDER BY (SELECT MIN(sort_order) FROM filtered_addresses WHERE client_id = c.id) ASC NULLS LAST, c.name ASC, c.id ASC;
   `) as unknown as DbClientResult[];
 
   return result;

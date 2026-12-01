@@ -26,10 +26,10 @@ import {
   insertCompletionPhotoDb,
   insertOneTimeServiceDb,
   insertSiteMapDb,
+  setRouteOrdersDb,
   updateAddressAssigneeDb,
   updateClientDb,
   updateOneTimeServiceDb,
-  updateRouteOrderDb,
   updateSiteMapDb,
   upsertAssignmentDb,
 } from "./clients";
@@ -116,11 +116,13 @@ describe("schedules and route order", () => {
     expect(await countRows("schedules")).toBe(0);
   });
 
-  it("updateRouteOrderDb can't move another org's address", async () => {
-    await updateRouteOrderDb(seed.addressB.id, "org_b", 1000);
-    expect(
-      await updateRouteOrderDb(seed.addressB.id, "org_a", 1),
-    ).toBeUndefined();
+  it("setRouteOrdersDb can't move another org's address", async () => {
+    await setRouteOrdersDb("org_b", [
+      { addressId: seed.addressB.id, sortOrder: 1000 },
+    ]);
+    await setRouteOrdersDb("org_a", [
+      { addressId: seed.addressB.id, sortOrder: 1 },
+    ]);
     const [row] =
       await sql`SELECT org_id, sort_order FROM route_orders WHERE address_id = ${seed.addressB.id}`;
     expect(row).toEqual({ org_id: "org_b", sort_order: 1000 });

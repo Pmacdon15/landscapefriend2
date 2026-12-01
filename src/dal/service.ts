@@ -7,47 +7,75 @@ import {
   deleteAssignmentDb,
   deleteOneTimeServiceDb,
   deleteScheduleDb,
+  getRouteOrderDb,
   insertCompletedJobDb,
   insertCompletionPhotoDb,
   insertOneTimeServiceDb,
+  normalizeRouteOrderDb,
+  setRouteOrdersDb,
   updateAddressAssigneeDb,
   updateOneTimeServiceDb,
-  updateRouteOrderDb,
   upsertAssignmentDb,
   upsertScheduleDb,
 } from "@/db/queries/clients";
-import type {
-  AddressRow,
-  Assignment,
-  CompletedJob,
-  RouteOrderRow,
-} from "@/types/types";
+import { planRouteMove, type RoutePlacement } from "@/lib/route-order";
+import type { AddressRow, Assignment, CompletedJob } from "@/types/types";
 import type { OneTimeService, ScheduleWithOrgSchema } from "@/zod/schemas";
 import { sql } from "../db/client";
 
+/**
+ * Moves a route stop to sit right after `afterAddressId` (or right before
+ * `beforeAddressId`), the stops shown around it where it was dropped. The new
+ * position is worked out here against the org's whole route, because the
+ * list it was dragged in may hide other crews' stops in between.
+ */
 export async function updateRouteOrderDal(
   addressId: string,
-  newSortOrder: number,
-): Promise<Result<RouteOrderRow, { reason: string }>> {
+  placement: RoutePlacement,
+): Promise<Result<{ orgId: string; moved: boolean }, { reason: string }>> {
   try {
     const { orgId } = await auth.protect();
 
     if (!orgId) return errAsync({ reason: "Unauthorized" });
 
-    const parsedAddressId = z.string().uuid().safeParse(addressId);
+    const parsedAddressId = z.uuid().safeParse(addressId);
     if (!parsedAddressId.success)
       return errAsync({ reason: "Invalid address ID" });
 
-    const parsedSortOrder = z.number().safeParse(newSortOrder);
-    if (!parsedSortOrder.success)
-      return errAsync({ reason: "Invalid sort order" });
+    const parsedPlacement = z
+      .object({
+        afterAddressId: z.uuid().nullish(),
+        beforeAddressId: z.uuid().nullish(),
+      })
+      .safeParse(placement ?? {});
+    if (!parsedPlacement.success)
+      return errAsync({ reason: "Invalid route position" });
 
     if (!(await addressBelongsToOrgDb(parsedAddressId.data, orgId)))
       return errAsync({ reason: "Address not found" });
 
     return ResultAsync.fromPromise(
-      updateRouteOrderDb(parsedAddressId.data, orgId, parsedSortOrder.data),
-      () => ({ reason: "Failed to update route order" }),
+      (async () => {
+        await normalizeRouteOrderDb(orgId);
+        const entries = await getRouteOrderDb(orgId);
+        const updates = planRouteMove(
+          entries,
+          parsedAddressId.data,
+          parsedPlacement.data,
+        );
+        if (updates === null) throw new Error("stale-route");
+        await setRouteOrdersDb(orgId, updates);
+        return { orgId, moved: updates.length > 0 };
+      })(),
+      (error) => {
+        if (error instanceof Error && error.message === "stale-route") {
+          return {
+            reason: "The route changed. Refresh and try again.",
+          };
+        }
+        console.error("Failed to update route order:", error);
+        return { reason: "Failed to update route order" };
+      },
     );
   } catch (error) {
     console.error("Error in updateRouteOrderDal:", error);

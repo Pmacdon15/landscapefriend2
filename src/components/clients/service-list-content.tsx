@@ -234,25 +234,27 @@ export function ServiceListContent({
     const [moved] = newCuts.splice(sourceIndex, 1);
     newCuts.splice(destIndex, 0, moved);
 
-    let newSortOrder = 0;
-    if (destIndex === 0) {
-      newSortOrder = (newCuts[1]?.address.sort_order ?? 1000) - 1000;
-    } else if (destIndex === newCuts.length - 1) {
-      newSortOrder =
-        (newCuts[newCuts.length - 2]?.address.sort_order ?? 0) + 1000;
-    } else {
-      const prev = newCuts[destIndex - 1].address.sort_order;
-      const next = newCuts[destIndex + 1].address.sort_order;
-      newSortOrder =
-        prev === next
-          ? prev + (destIndex > sourceIndex ? 10 : -10)
-          : (prev + next) / 2;
-    }
+    // Send the stops it was dropped between, not a computed number: this list
+    // may only show one crew's stops, so the server places it against the
+    // whole route. The same address can be listed twice (recurring and a
+    // one-time job), so skip itself when looking for neighbours.
+    const movedId = moved.address.id;
+    const afterAddressId =
+      newCuts
+        .slice(0, destIndex)
+        .reverse()
+        .find((c) => c.address.id !== movedId)?.address.id ?? null;
+    const beforeAddressId =
+      newCuts.slice(destIndex + 1).find((c) => c.address.id !== movedId)
+        ?.address.id ?? null;
+    if (!afterAddressId && !beforeAddressId) return;
 
-    moved.address.sort_order = newSortOrder;
     startTransition(() => {
       dispatch({ type: "reorder", cuts: newCuts });
-      updateRouteOrder({ addressId: moved.address.id, newSortOrder });
+      updateRouteOrder({
+        addressId: movedId,
+        placement: { afterAddressId, beforeAddressId },
+      });
     });
   };
 
