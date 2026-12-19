@@ -21,7 +21,7 @@ jobs:
         run: bun install
 
       - name: Lint
-        run: bunx biome ci .
+        run: bunx biome ci --error-on-warnings .
 
       - name: Typecheck
         # Re-emit tsc errors as GitHub annotations so they show inline on PRs.
