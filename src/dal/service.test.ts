@@ -295,6 +295,41 @@ describe("completeJobDal", () => {
     const result = await completeJobDal(ADDRESS, "grass", null, null, "p.jpg");
     expect(result._unsafeUnwrapErr().reason).toBe("Failed to complete job");
   });
+
+  it("rejects a malformed one-time service id", async () => {
+    const result = await completeJobDal(
+      ADDRESS,
+      "grass",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "not-a-uuid",
+    );
+    expect(result._unsafeUnwrapErr().reason).toBe(
+      "Invalid one-time service ID",
+    );
+    expect(insertCompletedJobDb).not.toHaveBeenCalled();
+  });
+
+  it("passes a valid one-time service id on to the insert", async () => {
+    const serviceId = "00000000-0000-4000-8000-000000000002";
+    vi.mocked(insertCompletedJobDb).mockResolvedValue({ id: "j1" } as never);
+    await completeJobDal(
+      ADDRESS,
+      "grass",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      serviceId,
+    );
+    expect(vi.mocked(insertCompletedJobDb).mock.calls[0][9]).toBe(serviceId);
+  });
 });
 
 describe("upsertAssignmentDal", () => {

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   countRows,
   resetDb,
+  seedAddress,
   seedSchedule,
   seedTwoOrgs,
   sql,
@@ -231,6 +232,67 @@ describe("one-time services and completed jobs", () => {
     const [row] =
       await sql`SELECT completed_job_id FROM one_time_services WHERE id = ${service.id}`;
     expect(row.completed_job_id).toBeNull();
+    const [job] = await sql`SELECT one_time_service_id FROM completed_jobs`;
+    expect(job.one_time_service_id).toBeNull();
+  });
+
+  it("completing a job only links a one-time service of the same address", async () => {
+    const otherAddress = await seedAddress(seed.clientA.id, {
+      street: "2 Side St",
+    });
+    const service = await insertOneTimeServiceDb(
+      otherAddress.id,
+      "org_a",
+      "Aeration",
+      "other",
+      "2026-06-20",
+    );
+    const job = await insertCompletedJobDb(
+      seed.addressA.id,
+      "org_a",
+      "other",
+      null,
+      null,
+      new Date(),
+      null,
+      null,
+      null,
+      service.id,
+    );
+    const [row] =
+      await sql`SELECT one_time_service_id FROM completed_jobs WHERE id = ${job.id}`;
+    expect(row.one_time_service_id).toBeNull();
+    const [ots] =
+      await sql`SELECT completed_job_id FROM one_time_services WHERE id = ${service.id}`;
+    expect(ots.completed_job_id).toBeNull();
+  });
+
+  it("completing a job links the org's own one-time service", async () => {
+    const service = await insertOneTimeServiceDb(
+      seed.addressA.id,
+      "org_a",
+      "Aeration",
+      "other",
+      "2026-06-20",
+    );
+    const job = await insertCompletedJobDb(
+      seed.addressA.id,
+      "org_a",
+      "other",
+      null,
+      null,
+      new Date(),
+      null,
+      null,
+      null,
+      service.id,
+    );
+    const [row] =
+      await sql`SELECT one_time_service_id FROM completed_jobs WHERE id = ${job.id}`;
+    expect(row.one_time_service_id).toBe(service.id);
+    const [ots] =
+      await sql`SELECT completed_job_id FROM one_time_services WHERE id = ${service.id}`;
+    expect(ots.completed_job_id).toBe(job.id);
   });
 
   it("getCompletionPhotoWithOrgDb hides another org's photos", async () => {

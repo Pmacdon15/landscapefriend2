@@ -464,6 +464,10 @@ export async function updateAddressAssigneeDb(
   return row;
 }
 
+type CompletedJobWithService = CompletedJobRow & {
+  one_time_service_id: string | null;
+};
+
 export async function insertCompletedJobDb(
   addressId: string,
   orgId: string,
@@ -476,21 +480,29 @@ export async function insertCompletedJobDb(
   scheduledDate: Date | null = null,
   oneTimeServiceId?: string | null,
 ): Promise<CompletedJobRow> {
-  const result = await sql`
+  // The job only links a one-time service of the same org and address. An ID
+  // from another org (or another property) is dropped, so a job can never
+  // reference or be tied to rows the caller doesn't own.
+  const [job] = (await sql`
     INSERT INTO completed_jobs (address_id, org_id, service_type, completed_by, assigned_member_ids, completed_at, captured_at, notes, scheduled_date, one_time_service_id)
-    VALUES (${addressId}, ${orgId}, ${serviceType}, ${completedBy || null}, ${assignedMemberIds || null}, ${completedAt}, ${capturedAt}, ${notes || null}, ${scheduledDate}, ${oneTimeServiceId || null})
+    VALUES (${addressId}, ${orgId}, ${serviceType}, ${completedBy || null}, ${assignedMemberIds || null}, ${completedAt}, ${capturedAt}, ${notes || null}, ${scheduledDate}, (
+      SELECT id FROM one_time_services
+      WHERE id = ${oneTimeServiceId || null}
+        AND org_id = ${orgId}
+        AND address_id = ${addressId}
+    ))
     RETURNING *
-  `;
+  `) as unknown as CompletedJobWithService[];
 
-  if (oneTimeServiceId) {
+  if (job.one_time_service_id) {
     await sql`
       UPDATE one_time_services
-      SET completed_job_id = ${result[0].id}
-      WHERE id = ${oneTimeServiceId} AND org_id = ${orgId}
+      SET completed_job_id = ${job.id}
+      WHERE id = ${job.one_time_service_id} AND org_id = ${orgId}
     `;
   }
 
-  return result[0] as unknown as CompletedJobRow;
+  return job;
 }
 
 export async function getCompletedJobsDb(
