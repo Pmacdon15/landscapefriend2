@@ -5,6 +5,10 @@ on:
   push:
     branches: [master, "ci/**"]
 
+# The jobs only read the code; keep the workflow token read-only.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
