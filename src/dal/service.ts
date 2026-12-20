@@ -238,6 +238,13 @@ export async function completeJobDal(
     if (!parsedServiceType.success)
       return errAsync({ reason: "Invalid service type" });
 
+    const parsedOneTimeServiceId = z
+      .uuid()
+      .nullable()
+      .safeParse(oneTimeServiceId || null);
+    if (!parsedOneTimeServiceId.success)
+      return errAsync({ reason: "Invalid one-time service ID" });
+
     if (!(await addressBelongsToOrgDb(parsedAddressId.data, orgId)))
       return errAsync({ reason: "Address not found" });
 
@@ -253,7 +260,7 @@ export async function completeJobDal(
           capturedAt || null,
           notes,
           scheduledDate || null,
-          oneTimeServiceId,
+          parsedOneTimeServiceId.data,
         );
 
         if (photoBlobPath) {

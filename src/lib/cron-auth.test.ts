@@ -27,6 +27,13 @@ describe("isAuthorizedCronRequest", () => {
     expect(isAuthorizedCronRequest(request())).toBe(false);
   });
 
+  it("rejects tokens that only share a prefix with the secret", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("CRON_SECRET", "s3cret");
+    expect(isAuthorizedCronRequest(request("Bearer s3cre"))).toBe(false);
+    expect(isAuthorizedCronRequest(request("Bearer s3cret2"))).toBe(false);
+  });
+
   it("never authorizes when the secret is unset", () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("CRON_SECRET", "");
