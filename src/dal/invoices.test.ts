@@ -52,7 +52,8 @@ vi.mock("@/db/queries/invoices", () => ({
   reserveInvoiceEmailQuotaDb: vi.fn(),
   updateInvoiceStatusDb: vi.fn(),
 }));
-vi.mock("@/lib/utils/email", () => ({
+vi.mock("@/lib/utils/email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils/email")>()),
   generateInvoiceEmailHtml: vi.fn(() => "<p>invoice</p>"),
   sendEmailWithSes: vi.fn(),
 }));

@@ -18,6 +18,58 @@ export function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
+// Printable ASCII only: anything else must be MIME-encoded in a header.
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+// RFC 5322 atext plus spaces: a display name that needs no quoting.
+const PLAIN_DISPLAY_NAME = /^[A-Za-z0-9 !#$%&'*+\-/=?^_`{|}~]+$/;
+// Input bytes per encoded word, so each word stays under 75 characters.
+const ENCODED_WORD_BYTES = 45;
+
+/**
+ * Encodes text as RFC 2047 encoded words (UTF-8, base64), split so no word
+ * runs past the 75 character limit and no character is cut in half.
+ */
+function encodeWords(value: string): string {
+  const words: string[] = [];
+  let chunk = "";
+  for (const char of value) {
+    if (Buffer.byteLength(chunk + char, "utf8") > ENCODED_WORD_BYTES) {
+      words.push(chunk);
+      chunk = "";
+    }
+    chunk += char;
+  }
+  if (chunk) words.push(chunk);
+  return words
+    .map((word) => Buffer.from(word, "utf8").toString("base64"))
+    .map((encoded) => `=?UTF-8?B?${encoded}?=`)
+    .join(" ");
+}
+
+/**
+ * Makes text safe for an unstructured header such as Subject. Plain ASCII is
+ * left as is; accents and other non-ASCII text are MIME-encoded.
+ */
+export function encodeHeaderText(value: string): string {
+  const clean = sanitizeHeaderValue(value);
+  return PRINTABLE_ASCII.test(clean) ? clean : encodeWords(clean);
+}
+
+/**
+ * Builds a "Name <address>" sender. Names with commas, dots, quotes or
+ * brackets are quoted, and non-ASCII names are MIME-encoded, so the name can
+ * never break the header or be read as a second address.
+ */
+export function formatSender(name: string, email: string): string {
+  const cleanName = sanitizeHeaderValue(name);
+  const address = sanitizeHeaderValue(email);
+  if (!cleanName) return address;
+  if (PLAIN_DISPLAY_NAME.test(cleanName)) return `${cleanName} <${address}>`;
+  if (PRINTABLE_ASCII.test(cleanName))
+    return `"${cleanName.replace(/(["\\])/g, "\\$1")}" <${address}>`;
+  return `${encodeWords(cleanName)} <${address}>`;
+}
+
 /**
  * Makes a filename safe for a quoted MIME header parameter.
  */
@@ -53,18 +105,23 @@ export async function sendEmailWithSes(params: SendEmailParams): Promise<void> {
     const chunkedBase64 =
       attachmentBase64.match(/.{1,76}/g)?.join("\n") || attachmentBase64;
 
+    // The HTML holds UTF-8 text (accents in names, addresses and notes) and
+    // long lines, which "7bit" can't carry, so send it base64-encoded too.
+    const htmlBase64 = Buffer.from(htmlBody, "utf8").toString("base64");
+    const chunkedHtml = htmlBase64.match(/.{1,76}/g)?.join("\n") || htmlBase64;
+
     const rawMessage = [
       `From: ${senderEmail}`,
       `To: ${recipientEmail}`,
-      `Subject: ${subject}`,
+      `Subject: ${encodeHeaderText(subject)}`,
       "MIME-Version: 1.0",
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
       "",
       `--${boundary}`,
       "Content-Type: text/html; charset=UTF-8",
-      "Content-Transfer-Encoding: 7bit",
+      "Content-Transfer-Encoding: base64",
       "",
-      htmlBody,
+      chunkedHtml,
       "",
       `--${boundary}`,
       `Content-Type: application/pdf; name="${filename}"`,
@@ -111,10 +168,12 @@ export async function sendEmailWithSes(params: SendEmailParams): Promise<void> {
       Message: {
         Subject: {
           Data: subject,
+          Charset: "UTF-8",
         },
         Body: {
           Html: {
             Data: htmlBody,
+            Charset: "UTF-8",
           },
         },
       },

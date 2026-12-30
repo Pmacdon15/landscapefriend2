@@ -15,7 +15,12 @@ vi.mock("@aws-sdk/client-ses", () => ({
   }),
 }));
 
-import { generateInvoiceEmailHtml, sendEmailWithSes } from "./email";
+import {
+  encodeHeaderText,
+  formatSender,
+  generateInvoiceEmailHtml,
+  sendEmailWithSes,
+} from "./email";
 
 function makeInvoice(
   overrides: Partial<DbInvoiceResult> = {},
@@ -207,7 +212,8 @@ describe("sendEmailWithSes", () => {
     expect(raw).toContain("To: jane@example.com");
     expect(raw).toContain("Subject: Invoice INV-0042");
     expect(raw).toContain('filename="INV-0042.pdf"');
-    expect(raw).toContain("<p>Hello</p>");
+    expect(raw).toContain("Content-Transfer-Encoding: base64");
+    expect(raw).toContain(Buffer.from("<p>Hello</p>").toString("base64"));
     // base64 must be wrapped at 76 characters per MIME spec
     expect(raw).toContain(
       `${"A".repeat(76)}\n${"A".repeat(76)}\n${"A".repeat(48)}`,
@@ -306,5 +312,108 @@ describe("sendEmailWithSes MIME hardening (#81)", () => {
   ])("rejects attachment data that %s", async (_why, pdfBase64) => {
     await expect(sendEmailWithSes({ ...base, pdfBase64 })).rejects.toThrow();
     expect(sesSend).not.toHaveBeenCalled();
+  });
+});
+
+// Org names, client names and notes can hold accents, commas and quotes.
+// Headers must be MIME-encoded and the HTML part must carry UTF-8 safely,
+// or SES rejects the message or the client sees garbled text.
+const decodeWords = (value: string) =>
+  value.replace(/=\?UTF-8\?B\?([^?]+)\?=\s*/g, (_m, encoded: string) =>
+    Buffer.from(encoded, "base64").toString("utf8"),
+  );
+
+describe("formatSender", () => {
+  it("leaves a plain name as is", () => {
+    expect(formatSender("Green Co", "no-reply@example.com")).toBe(
+      "Green Co <no-reply@example.com>",
+    );
+  });
+
+  it("quotes names with commas, dots or quotes", () => {
+    expect(formatSender('Smith, Jones & "Co".', "a@example.com")).toBe(
+      '"Smith, Jones & \\"Co\\"." <a@example.com>',
+    );
+  });
+
+  it("MIME-encodes names with accents", () => {
+    const sender = formatSender("Pelouse Élite", "a@example.com");
+    expect(sender).toMatch(
+      /^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <a@example\.com>$/,
+    );
+    expect(decodeWords(sender.replace(" <a@example.com>", ""))).toBe(
+      "Pelouse Élite",
+    );
+  });
+
+  it("never lets a name add a header or a second address", () => {
+    const sender = formatSender("Evil <x@y.z>\nBcc: x@y.z", "a@example.com");
+    expect(sender).not.toMatch(/[\r\n]/);
+    expect(sender).toBe('"Evil <x@y.z> Bcc: x@y.z" <a@example.com>');
+  });
+
+  it("falls back to the bare address when the name is empty", () => {
+    expect(formatSender("  ", "a@example.com")).toBe("a@example.com");
+  });
+});
+
+describe("encodeHeaderText", () => {
+  it("leaves ASCII text as is", () => {
+    expect(encodeHeaderText("Invoice INV-1 from Green Co")).toBe(
+      "Invoice INV-1 from Green Co",
+    );
+  });
+
+  it("encodes long non-ASCII text in words of at most 75 characters", () => {
+    const subject =
+      `Invoice INV-1 from ${"Jardinería Pérez ".repeat(6)}`.trim();
+    const encoded = encodeHeaderText(subject);
+    for (const word of encoded.split(" ")) {
+      expect(word.length).toBeLessThanOrEqual(75);
+    }
+    expect(decodeWords(encoded)).toBe(subject);
+  });
+});
+
+describe("sendEmailWithSes UTF-8 content", () => {
+  beforeEach(() => {
+    sesSend.mockReset();
+    sesSend.mockResolvedValue({});
+  });
+
+  const base = {
+    senderEmail: formatSender("Pelouse Élite", "no-reply@example.com"),
+    recipientEmail: "jane@example.com",
+    subject: "Invoice INV-1 from Pelouse Élite",
+    htmlBody: "<p>Merci, René — 123 Rue Saint-Hélène</p>",
+  };
+
+  it("encodes the subject and HTML of the raw message", async () => {
+    await sendEmailWithSes({ ...base, pdfBase64: "AAAA", filename: "a.pdf" });
+    const raw = Buffer.from(
+      sesSend.mock.calls[0][0].input.RawMessage.Data,
+    ).toString("utf8");
+
+    // Every byte of the raw message is plain ASCII.
+    expect([...raw].every((char) => char.charCodeAt(0) < 128)).toBe(true);
+    const subjectLine = raw.split("\n").find((l) => l.startsWith("Subject: "));
+    expect(decodeWords(subjectLine?.slice("Subject: ".length) ?? "")).toBe(
+      base.subject,
+    );
+    const html = raw.split("\n\n")[2].split("\n--")[0].replace(/\n/g, "");
+    expect(Buffer.from(html, "base64").toString("utf8")).toBe(base.htmlBody);
+  });
+
+  it("marks the simple email as UTF-8", async () => {
+    await sendEmailWithSes(base);
+    const input = sesSend.mock.calls[0][0].input;
+    expect(input.Message.Subject).toEqual({
+      Data: base.subject,
+      Charset: "UTF-8",
+    });
+    expect(input.Message.Body.Html).toEqual({
+      Data: base.htmlBody,
+      Charset: "UTF-8",
+    });
   });
 });

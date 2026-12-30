@@ -24,7 +24,11 @@ import {
   reserveInvoiceEmailQuotaDb,
   updateInvoiceStatusDb,
 } from "../db/queries/invoices";
-import { generateInvoiceEmailHtml, sendEmailWithSes } from "../lib/utils/email";
+import {
+  formatSender,
+  generateInvoiceEmailHtml,
+  sendEmailWithSes,
+} from "../lib/utils/email";
 import { validateInvoicePdfAttachment } from "../lib/utils/pdf-attachment";
 
 export async function getInvoicesDal(
@@ -373,7 +377,7 @@ export async function sendInvoiceEmailDal(
 
   const senderEmail =
     process.env.SES_SENDER_EMAIL || "no-reply@landscapefriend.com";
-  const formattedSender = `${orgName} <${senderEmail}>`;
+  const formattedSender = formatSender(orgName, senderEmail);
 
   const emailSubject = `Invoice ${invoice.invoice_number} from ${orgName}`;
 
